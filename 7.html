@@ -409,10 +409,16 @@
                 <span id="sync-status">กำลังเชื่อมต่อระบบแชร์กับเพื่อน...</span>
             </div>
             <div class="text-[11px] text-stone-500">
-                รหัสผู้ใช้ของคุณ: <span id="user-id-display" class="font-mono text-stone-700 select-all">กำลังโหลด...</span>
+                ผู้ใช้: <span id="user-id-display" class="font-mono text-stone-700 select-all">กำลังโหลด...</span>
             </div>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 flex-wrap">
+            <button id="signInBtn" onclick="signInToSync()" class="hidden bg-sky-700 active:bg-sky-800 text-white font-semibold px-3.5 py-2 rounded-xl shadow-sm transition text-xs sm:text-sm cursor-pointer">
+                🔑 ล็อกอินเพื่อซิงก์
+            </button>
+            <button id="signOutBtn" onclick="signOutOfSync()" class="hidden bg-stone-100 active:bg-stone-200 text-stone-700 font-semibold px-3 py-2 rounded-xl transition text-xs sm:text-sm cursor-pointer">
+                ออกจากระบบ
+            </button>
             <button onclick="openResetModal()" class="bg-stone-100 active:bg-stone-200 text-stone-700 font-semibold px-3 py-2 rounded-xl transition text-xs sm:text-sm cursor-pointer">
                 <span>🔄 รีเซ็ต</span>
             </button>
@@ -2263,23 +2269,21 @@
 
     <script type="module">
         // โหลด Firebase เฉพาะตอนที่ตั้งค่า config แล้ว (ดู initSharedTrip) เพื่อให้ปุ่มต่าง ๆ ยังใช้ได้แม้เน็ตโหลด Firebase ไม่ได้
-        let doc, setDoc, deleteDoc, onSnapshot, collection;
+        let doc, setDoc, deleteDoc, onSnapshot, collection, arrayUnion, arrayRemove;
+        let authApi = null;
+        let unsubscribers = [];
 
         // =========================================================================
-        // 🔑 ตั้งค่าสำหรับเอาขึ้น GitHub Pages (เพื่อให้เพื่อนซิงก์ข้อมูลร่วมกันได้จริง)
-        // วิธีทำ: นำค่า firebaseConfig จากเว็บ console.firebase.google.com มาวางแทนที่ null ด้านล่างนี้
+        // 🔑 ค่าเชื่อมต่อ Firebase (ค่านี้เปิดเผยได้ ตัวที่กันคนนอกคือกฎความปลอดภัยใน Firestore)
         // =========================================================================
-        const GITHUB_FIREBASE_CONFIG = null;
-        /* ตัวอย่างรูปแบบที่นำมาวางแทนที่ null:
         const GITHUB_FIREBASE_CONFIG = {
-            apiKey: "AIzaSyXXXXXXXXXXXXXXXXXXXX",
-            authDomain: "your-project.firebaseapp.com",
-            projectId: "your-project",
-            storageBucket: "your-project.appspot.com",
-            messagingSenderId: "1234567890",
-            appId: "1:1234567890:web:abcdef123456"
+            apiKey: "AIzaSyAeW_PvoCxQ3t54AoQ9Xrb3TALlfQxg9Kg",
+            authDomain: "beijing-trip-5a4a2.firebaseapp.com",
+            projectId: "beijing-trip-5a4a2",
+            storageBucket: "beijing-trip-5a4a2.firebasestorage.app",
+            messagingSenderId: "846958826211",
+            appId: "1:846958826211:web:415301ee4b499c81656bd6"
         };
-        */
 
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'beijing-christmas-2026';
         const firebaseConfig = typeof __firebase_config !== 'undefined'
@@ -2343,74 +2347,122 @@
                 return;
             }
 
+            loadLocalFallback();
             try {
                 const FIREBASE_CDN = 'https://www.gstatic.com/firebasejs/11.6.1/';
-                const [{ initializeApp }, { getAuth, signInAnonymously, signInWithCustomToken }, firestore] = await Promise.all([
+                let firebaseApp, firestore;
+                [firebaseApp, authApi, firestore] = await Promise.all([
                     import(FIREBASE_CDN + 'firebase-app.js'),
                     import(FIREBASE_CDN + 'firebase-auth.js'),
                     import(FIREBASE_CDN + 'firebase-firestore.js')
                 ]);
-                ({ doc, setDoc, deleteDoc, onSnapshot, collection } = firestore);
+                ({ doc, setDoc, deleteDoc, onSnapshot, collection, arrayUnion, arrayRemove } = firestore);
 
-                const app = initializeApp(firebaseConfig);
-                auth = getAuth(app);
-                db = firestore.getFirestore(app);
-
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    await signInWithCustomToken(auth, __initial_auth_token);
-                } else {
-                    await signInAnonymously(auth);
-                }
-
-                currentUser = auth.currentUser;
-                if (!currentUser) return;
-
-                isCloudMode = true;
-                const uidEl = document.getElementById('user-id-display');
-                if (uidEl) uidEl.textContent = currentUser.uid;
-                setSyncStatus('cloud', 'ซิงก์ออนไลน์กับเพื่อนแบบเรียลไทม์แล้ว');
-
-                // 1. Real-time listener for shared checklist items
-                const checklistColRef = collection(db, 'artifacts', appId, 'public', 'data', 'beijing_christmas_checklist');
-                onSnapshot(checklistColRef, (snapshot) => {
-                    const updatedChecklist = {};
-                    snapshot.forEach((docSnap) => {
-                        updatedChecklist[docSnap.id] = docSnap.data();
-                    });
-                    checkedState = updatedChecklist;
-                    renderChecklistAndHistory();
-                }, (error) => {
-                    console.error('Checklist sync error:', error);
-                    setSyncStatus('error', 'การเชื่อมต่อสะดุด กรุณารีเฟรช');
+                const app = firebaseApp.initializeApp(firebaseConfig);
+                auth = authApi.getAuth(app);
+                // Keep a copy on this device so the trip data opens, and edits queue, without internet
+                db = firestore.initializeFirestore(app, {
+                    localCache: firestore.persistentLocalCache({ tabManager: firestore.persistentMultipleTabManager() })
                 });
 
-                // 2. Real-time listener for shared photos per place
-                const photosColRef = collection(db, 'artifacts', appId, 'public', 'data', 'beijing_christmas_photos');
-                onSnapshot(photosColRef, (snapshot) => {
-                    const updatedPhotos = {};
-                    snapshot.forEach((docSnap) => {
-                        const data = docSnap.data();
-                        if (Array.isArray(data.images) && data.images.length > 0) {
-                            updatedPhotos[docSnap.id] = data.images;
-                        }
-                    });
-                    photosState = updatedPhotos;
-                    renderAllPhotoSlots();
-                    renderChecklistAndHistory();
-                    if (activePhotoSlotId) {
-                        renderPhotoPageContent();
-                    }
-                }, (error) => {
-                    console.error('Photos sync error:', error);
+                authApi.onAuthStateChanged(auth, (user) => {
+                    if (user) startCloudSync(user);
+                    else stopCloudSync('บันทึกลงเครื่องนี้ • ล็อกอินเพื่อซิงก์กับเพื่อน');
                 });
-
             } catch (err) {
                 console.error('Initialization error:', err);
-                isCloudMode = false;
-                setSyncStatus('local', 'สลับเป็นโหมดบันทึกบนเครื่องอัตโนมัติ');
-                loadLocalFallback();
+                stopCloudSync('เชื่อมต่อระบบซิงก์ไม่ได้ • บันทึกลงเครื่องนี้แทน');
+                document.getElementById('signInBtn').classList.add('hidden');
             }
         }
+
+        // Listen to the shared checklist and photos. Firestore rules decide whose account may read them.
+        function startCloudSync(user) {
+            stopListeners();
+            currentUser = user;
+            document.getElementById('user-id-display').textContent = user.email || user.displayName || user.uid;
+            document.getElementById('signInBtn').classList.add('hidden');
+            document.getElementById('signOutBtn').classList.remove('hidden');
+            setSyncStatus('local', 'กำลังซิงก์กับเพื่อน...');
+
+            const onSyncError = (error) => {
+                console.error('Sync error:', error);
+                stopCloudSync(error.code === 'permission-denied'
+                    ? 'บัญชีนี้ยังไม่ได้รับสิทธิ์เข้าทริป • บันทึกลงเครื่องนี้แทน'
+                    : 'การซิงก์สะดุด กรุณารีเฟรช • บันทึกลงเครื่องนี้แทน', true);
+            };
+
+            // Write to the cloud only after both collections have loaded
+            const loaded = { checklist: false, photos: false };
+            const onLoaded = (name, snapshot) => {
+                loaded[name] = true;
+                if (!loaded.checklist || !loaded.photos) return;
+                isCloudMode = true;
+                if (snapshot.metadata.fromCache) setSyncStatus('local', 'ออฟไลน์ • จะซิงก์กับเพื่อนเมื่อมีเน็ต');
+                else setSyncStatus('cloud', 'ซิงก์กับเพื่อนแบบเรียลไทม์แล้ว');
+            };
+            const options = { includeMetadataChanges: true };
+
+            unsubscribers = [
+                onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'beijing_christmas_checklist'), options, (snapshot) => {
+                    onLoaded('checklist', snapshot);
+                    checkedState = {};
+                    snapshot.forEach((docSnap) => { checkedState[docSnap.id] = docSnap.data(); });
+                    renderChecklistAndHistory();
+                }, onSyncError),
+                onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'beijing_christmas_photos'), options, (snapshot) => {
+                    onLoaded('photos', snapshot);
+                    photosState = {};
+                    snapshot.forEach((docSnap) => {
+                        const images = docSnap.data().images;
+                        if (Array.isArray(images) && images.length > 0) photosState[docSnap.id] = images;
+                    });
+                    renderAllPhotoSlots();
+                    renderChecklistAndHistory();
+                    if (activePhotoSlotId) renderPhotoPageContent();
+                }, onSyncError)
+            ];
+        }
+
+        function stopListeners() {
+            unsubscribers.forEach((unsubscribe) => unsubscribe());
+            unsubscribers = [];
+        }
+
+        // Fall back to the data saved on this device
+        function stopCloudSync(message, stillSignedIn = false) {
+            stopListeners();
+            isCloudMode = false;
+            checkedState = {};
+            photosState = {};
+            if (!stillSignedIn) {
+                currentUser = null;
+                document.getElementById('user-id-display').textContent = 'ยังไม่ได้ล็อกอิน';
+            }
+            document.getElementById('signInBtn').classList.toggle('hidden', stillSignedIn);
+            document.getElementById('signOutBtn').classList.toggle('hidden', !stillSignedIn);
+            setSyncStatus(stillSignedIn ? 'error' : 'local', message);
+            loadLocalFallback();
+            if (activePhotoSlotId) renderPhotoPageContent();
+        }
+
+        window.signInToSync = async function() {
+            if (!auth) return;
+            try {
+                const provider = new authApi.GoogleAuthProvider();
+                provider.setCustomParameters({ prompt: 'select_account' });
+                await authApi.signInWithPopup(auth, provider);
+            } catch (e) {
+                console.error('Sign-in error:', e);
+                if (e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request') {
+                    showToast('❌ ล็อกอินไม่สำเร็จ ถ้าเปิดจาก LINE ให้เปิดใน Safari หรือ Chrome แทน');
+                }
+            }
+        };
+
+        window.signOutOfSync = function() {
+            if (auth) authApi.signOut(auth);
+        };
 
         // Show one panel (a tab, or the photo page) and hide the rest
         function showPanel(name) {
@@ -2470,29 +2522,27 @@
         };
 
         // Save updated photos array for a slot to shared cloud (or local fallback)
-        async function syncSlotPhotosToCloud(slotId) {
+        async function syncSlotPhotosToCloud(slotId, { added = [], removed = [] }) {
             if (!isCloudMode || !currentUser || !db) {
                 saveLocalFallback();
                 renderAllPhotoSlots();
                 renderChecklistAndHistory();
                 if (activePhotoSlotId === slotId) renderPhotoPageContent();
-                return;
+                return true;
             }
             const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'beijing_christmas_photos', slotId);
-            const list = photosState[slotId] || [];
             try {
-                if (list.length === 0) {
-                    await deleteDoc(docRef);
-                } else {
-                    await setDoc(docRef, {
-                        images: list,
-                        updatedAt: Date.now(),
-                        updatedBy: currentUser.uid
-                    });
-                }
+                // Add or remove only these photos, so friends adding at the same time keep theirs
+                await setDoc(docRef, {
+                    images: added.length > 0 ? arrayUnion(...added) : arrayRemove(...removed),
+                    updatedAt: Date.now(),
+                    updatedBy: currentUser.uid
+                }, { merge: true });
+                return true;
             } catch (e) {
                 console.error('Error syncing photos:', e);
-                showToast('⚠️ อัปโหลดรูปไม่สำเร็จ (ไฟล์อาจใหญ่เกิน 1MB)');
+                showToast('⚠️ บันทึกรูปไม่สำเร็จ (รูปในสถานที่นี้อาจรวมกันเกิน 1MB)');
+                return false;
             }
         }
 
@@ -2549,22 +2599,24 @@
 
                 showToast(`⏳ กำลังย่อและบันทึกรูปภาพ ${files.length} รูป...`);
                 if (!photosState[slotId]) photosState[slotId] = [];
+                const added = [];
 
                 for (const file of files) {
-                    if (photosState[slotId].length >= 6) {
+                    if ((photosState[slotId] || []).length >= 6) {
                         showToast('⚠️ จำกัดสูงสุด 6 รูปต่อ 1 สถานที่เพื่อความเร็วในการซิงก์');
                         break;
                     }
                     const compressed = await compressImage(file);
                     if (compressed) {
-                        photosState[slotId].push(compressed);
+                        (photosState[slotId] ||= []).push(compressed);
+                        added.push(compressed);
                     }
                 }
 
-                slideIndexState[slotId] = photosState[slotId].length - 1;
-                await syncSlotPhotosToCloud(slotId);
-                showToast(isCloudMode ? '✅ แชร์รูปภาพให้เพื่อนทุกคนแล้ว!' : '✅ บันทึกรูปภาพเรียบร้อย!');
                 input.value = '';
+                if (added.length === 0) return;
+                slideIndexState[slotId] = photosState[slotId].length - 1;
+                if (await syncSlotPhotosToCloud(slotId, { added })) showToast(isCloudMode ? '✅ แชร์รูปภาพให้เพื่อนทุกคนแล้ว!' : '✅ บันทึกรูปภาพเรียบร้อย!');
             };
 
             input.click();
@@ -2591,15 +2643,14 @@
             const list = photosState[slotId] || [];
             if (list.length === 0) return;
             const current = slideIndexState[slotId] || 0;
-            list.splice(current, 1);
+            const removed = list.splice(current, 1);
             if (list.length === 0) {
                 delete photosState[slotId];
                 delete slideIndexState[slotId];
             } else {
                 slideIndexState[slotId] = Math.min(current, list.length - 1);
             }
-            await syncSlotPhotosToCloud(slotId);
-            showToast('🗑️ ลบรูปภาพออกจากอัลบั้มร่วมแล้ว');
+            if (await syncSlotPhotosToCloud(slotId, { removed })) showToast('🗑️ ลบรูปภาพออกจากอัลบั้มร่วมแล้ว');
         };
 
         // Render compact link button inside each day's card
