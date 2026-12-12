@@ -2262,9 +2262,8 @@
     </div>
 
     <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, deleteDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        // โหลด Firebase เฉพาะตอนที่ตั้งค่า config แล้ว (ดู initSharedTrip) เพื่อให้ปุ่มต่าง ๆ ยังใช้ได้แม้เน็ตโหลด Firebase ไม่ได้
+        let doc, setDoc, deleteDoc, onSnapshot, collection;
 
         // =========================================================================
         // 🔑 ตั้งค่าสำหรับเอาขึ้น GitHub Pages (เพื่อให้เพื่อนซิงก์ข้อมูลร่วมกันได้จริง)
@@ -2345,9 +2344,17 @@
             }
 
             try {
+                const FIREBASE_CDN = 'https://www.gstatic.com/firebasejs/11.6.1/';
+                const [{ initializeApp }, { getAuth, signInAnonymously, signInWithCustomToken }, firestore] = await Promise.all([
+                    import(FIREBASE_CDN + 'firebase-app.js'),
+                    import(FIREBASE_CDN + 'firebase-auth.js'),
+                    import(FIREBASE_CDN + 'firebase-firestore.js')
+                ]);
+                ({ doc, setDoc, deleteDoc, onSnapshot, collection } = firestore);
+
                 const app = initializeApp(firebaseConfig);
                 auth = getAuth(app);
-                db = getFirestore(app);
+                db = firestore.getFirestore(app);
 
                 if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
                     await signInWithCustomToken(auth, __initial_auth_token);
@@ -2404,6 +2411,63 @@
                 loadLocalFallback();
             }
         }
+
+        // Show one panel (a tab, or the photo page) and hide the rest
+        function showPanel(name) {
+            const panel = document.getElementById('panel-' + name);
+            if (!panel) return false;
+            document.querySelectorAll('.tab-panel').forEach(el => el.classList.toggle('active', el === panel));
+            return true;
+        }
+
+        // Switch between tabs: prep, day1-day7, backup, history
+        window.switchTab = function(name) {
+            if (!showPanel(name)) return;
+            currentTabName = name;
+            activePhotoSlotId = null;
+
+            const activeBtn = document.getElementById('tab-btn-' + name);
+            document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.toggle('active', btn === activeBtn));
+
+            // Keep the selected tab visible in the horizontally scrolling bar
+            const bar = document.getElementById('tab-bar');
+            if (bar && activeBtn) {
+                const offset = activeBtn.getBoundingClientRect().left - bar.getBoundingClientRect().left;
+                bar.scrollLeft += offset - (bar.clientWidth - activeBtn.offsetWidth) / 2;
+            }
+            scrollToPanelTop();
+        };
+
+        // Bring the start of the panel just below the sticky tab bar
+        function scrollToPanelTop() {
+            const container = document.getElementById('tab-panels-container');
+            const bar = document.getElementById('tab-bar');
+            if (!container) return;
+            const barHeight = bar ? bar.parentElement.offsetHeight : 0;
+            window.scrollTo(0, container.getBoundingClientRect().top + window.scrollY - barHeight - 16);
+        }
+
+        // Open the photo album page of one place
+        let scrollBeforePhoto = 0;
+        window.openPhotoPage = function(slotId) {
+            scrollBeforePhoto = window.scrollY;
+            previousTabBeforePhoto = currentTabName;
+            if (!showPanel('place-photo')) return;
+            activePhotoSlotId = slotId;
+
+            const item = document.querySelector(`.check-item[data-id="${slotId}"]`);
+            document.getElementById('photo-page-title').textContent = item ? item.dataset.title : 'อัลบั้มรูปภาพ';
+            document.getElementById('photo-page-day-badge').textContent = item ? item.dataset.day : '';
+            document.getElementById('photo-page-add-btn').onclick = () => triggerPhotoUpload(slotId);
+            renderPhotoPageContent();
+            scrollToPanelTop();
+        };
+
+        // Return to the same place in the plan
+        window.goBackFromPhotoPage = function() {
+            switchTab(previousTabBeforePhoto);
+            window.scrollTo(0, scrollBeforePhoto);
+        };
 
         // Save updated photos array for a slot to shared cloud (or local fallback)
         async function syncSlotPhotosToCloud(slotId) {
