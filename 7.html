@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>แผนเที่ยวปักกิ่ง 7 วัน ธีมคริสต์มาส (23–29 ธ.ค.)</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.tailwindcss.com/3.4.17"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style>
@@ -411,6 +411,7 @@
             <div class="text-[11px] text-stone-500">
                 ผู้ใช้: <span id="user-id-display" class="font-mono text-stone-700 select-all">กำลังโหลด...</span>
             </div>
+            <div id="offline-status" class="hidden text-[11px] text-emerald-700">📥 เก็บแผนไว้ในเครื่องแล้ว เปิดดูได้แม้ไม่มีเน็ต</div>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
             <button id="signInBtn" onclick="signInToSync()" class="hidden bg-sky-700 active:bg-sky-800 text-white font-semibold px-3.5 py-2 rounded-xl shadow-sm transition text-xs sm:text-sm cursor-pointer">
@@ -3054,6 +3055,13 @@
                 showToast('❌ เกิดข้อผิดพลาดในการบันทึกภาพ');
             });
         };
+    </script>
+    <script>
+        // เก็บหน้าแผนไว้ในเครื่อง (ดู sw.js)
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Offline setup failed:', e));
+            navigator.serviceWorker.ready.then(() => document.getElementById('offline-status').classList.remove('hidden'));
+        }
     </script>
 </body>
 </html>
